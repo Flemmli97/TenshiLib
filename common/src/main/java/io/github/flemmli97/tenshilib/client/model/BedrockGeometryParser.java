@@ -157,7 +157,7 @@ public class BedrockGeometryParser {
                 x2 *= -1;
             }
 
-            Quad[] quads = new Quad[Direction.values().length];
+            List<Quad> quads = new ArrayList<>();
             Vertex xyz = new Vertex(x, y, z);
             Vertex Xyz = new Vertex(x2, y, z);
             Vertex XYz = new Vertex(x2, y2, z);
@@ -169,7 +169,12 @@ public class BedrockGeometryParser {
 
             for (Direction direction : Direction.values()) {
                 float[] uvs = this.uv().map(box -> box.getUV(direction, this.size(), textureX, textureY),
-                        face -> face.get(direction).getUV(textureX, textureY));
+                        face -> {
+                            FaceUv faceUv = face.get(direction);
+                            return faceUv != null ? faceUv.getUV(textureX, textureY) : null;
+                        });
+                if (uvs == null)
+                    continue;
                 Vertex[] vertices = switch (direction) {
                     case UP -> new Vertex[]{
                             XYZ.withUv(uvs[0], uvs[1]),
@@ -211,11 +216,9 @@ public class BedrockGeometryParser {
                 Vec3i normal = direction.getNormal();
                 if (normal.getX() != 0 && this.mirror() != boneMirror)
                     normal = new Vec3i(-normal.getX(), normal.getY(), normal.getZ());
-                quads[direction.ordinal()] = new Quad(
-                        vertices, normal
-                );
+                quads.add(new Quad(vertices, normal));
             }
-            return new Mesh(quads, this.pivot(), this.rotation());
+            return new Mesh(quads.toArray(Quad[]::new), this.pivot(), this.rotation());
         }
 
         private static Either<BoxUv, Map<Direction, FaceUv>> parseUV(JsonElement element) {
@@ -239,6 +242,8 @@ public class BedrockGeometryParser {
                         int uSize = uvSizeArr.get(0).getAsInt();
                         int v = uvArr.get(1).getAsInt();
                         int vSize = uvSizeArr.get(1).getAsInt();
+                        if (uSize == 0 || vSize == 0)
+                            continue;
                         if (uSize < 0) {
                             u += uSize;
                             uSize *= -1;
