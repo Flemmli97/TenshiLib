@@ -1,6 +1,5 @@
 package io.github.flemmli97.tenshilib.client.model;
 
-import com.google.common.collect.ImmutableList;
 import com.google.common.collect.Maps;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -9,13 +8,13 @@ import com.google.gson.JsonDeserializer;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
-import io.github.flemmli97.tenshilib.mixinhelper.CubeDefinitionExtension;
-import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
-import net.minecraft.client.model.geom.ModelPart;
-import net.minecraft.client.model.geom.PartPose;
-import net.minecraft.client.model.geom.builders.CubeDefinition;
-import net.minecraft.client.model.geom.builders.CubeDeformation;
-import net.minecraft.client.model.geom.builders.CubeListBuilder;
+import com.mojang.datafixers.util.Either;
+import io.github.flemmli97.tenshilib.client.model.baked.Bone;
+import io.github.flemmli97.tenshilib.client.model.baked.Mesh;
+import io.github.flemmli97.tenshilib.client.model.baked.Quad;
+import io.github.flemmli97.tenshilib.client.model.baked.Vertex;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Vec3i;
 import net.minecraft.util.GsonHelper;
 import net.minecraft.util.Mth;
 import org.joml.Vector3f;
@@ -23,41 +22,52 @@ import org.joml.Vector3f;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 public class BedrockGeometryParser {
 
     public static final Gson GSON = new GsonBuilder().setLenient()
             .registerTypeAdapter(BedrockGeometry.class, BedrockGeometry.deserializer())
-            .registerTypeAdapter(Bone.class, Bone.deserializer())
-            .registerTypeAdapter(Cube.class, Cube.deserializer()).create();
+            .registerTypeAdapter(UnbakedBone.class, UnbakedBone.deserializer())
+            .registerTypeAdapter(UnbakedCube.class, UnbakedCube.deserializer()).create();
 
-    private static Vector3f calculateOrigin(Bone bone, Map<String, Bone> boneMap) {
-        Vector3f origin = new Vector3f(bone.pivot());
-        boolean root = bone.parent().isEmpty();
-        if ((bone = boneMap.get(bone.parent())) != null) {
-            origin.sub(bone.pivot());
-        }
-        return new Vector3f(origin.x(), -origin.y() + (root ? 24 : 0), origin.z());
+
+    private static float flipY(float y) {
+        return -y + 24;
     }
 
     private static Vector3f parseVec(JsonElement element) {
+        return parseVec(element, false);
+    }
+
+    /**
+     * Vanilla models are normally flipped.
+     * The LivingEntityRender unflips them again but this will break our models if we dont also flip them first.
+     * Technically vanilla applies a scaling of -x -y but geo models already have a -x modifier so only y needs to be adjusted.
+     * Same with rotation: Geo models already have rotation adjusted
+     */
+    private static Vector3f parseVec(JsonElement element, boolean flip) {
         if (element == null || element.isJsonNull())
             return new Vector3f();
         if (element.isJsonPrimitive()) {
             return new Vector3f(element.getAsFloat());
         } else if (element instanceof JsonArray arr) {
-            return new Vector3f(arr.get(0).getAsFloat(), arr.get(1).getAsFloat(), arr.get(2).getAsFloat());
+            Vector3f vec = new Vector3f(arr.get(0).getAsFloat(), arr.get(1).getAsFloat(), arr.get(2).getAsFloat());
+            if (flip) {
+                vec.set(vec.x(), flipY(vec.y()), vec.z());
+            }
+            return vec;
         }
         return new Vector3f();
     }
 
-    public record BedrockGeometry(int textureWidth, int textureHeight, List<Bone> bones) {
+    private static Vector3f processRotation(Vector3f rotation) {
+        return rotation.mul(Mth.DEG_TO_RAD);
+    }
+
+    public record BedrockGeometry(int textureWidth, int textureHeight, List<UnbakedBone> unbakedBones) {
 
         private static JsonDeserializer<BedrockGeometry> deserializer() {
             return (json, type, ctx) -> {
@@ -67,89 +77,61 @@ public class BedrockGeometryParser {
                 int textureWidth = GsonHelper.getAsInt(description, "texture_width");
                 int textureHeight = GsonHelper.getAsInt(description, "texture_height");
                 return new BedrockGeometry(textureWidth, textureHeight,
-                        Arrays.stream(ctx.<Bone[]>deserialize(GsonHelper.getAsJsonArray(obj, "bones", new JsonArray()), Bone[].class)).toList());
+                        Arrays.stream(ctx.<UnbakedBone[]>deserialize(GsonHelper.getAsJsonArray(obj, "bones", new JsonArray()), UnbakedBone[].class)).toList());
             };
         }
 
         public ModelPartsContainer bake(DeformationChange deformation) {
-            Map<String, Bone> boneMap = new HashMap<>();
-            this.bones().forEach(b -> boneMap.put(b.name(), b));
-
-            ModelPartBuilder root = new ModelPartBuilder();
-            Map<String, ModelPartBuilder> parts = new HashMap<>();
-            this.bones().forEach(bone -> this.bakeBone(bone, parts, boneMap, root));
-            return new ModelPartsContainer(root.bake(deformation, this.textureWidth, this.textureHeight));
-        }
-
-        private void bakeBone(Bone bone, Map<String, ModelPartBuilder> map, Map<String, Bone> boneMap, ModelPartBuilder root) {
-            CubeListBuilder cubes = CubeListBuilder.create();
-            Set<Bone> cubeRotations = new HashSet<>();
-            bone.cubes().forEach(cube -> {
-                if (!cube.rotation().equals(new Vector3f())) {
-                    Bone newBone = cubeRotations.stream().filter(b -> b.rotation().equals(cube.rotation()) && b.pivot().equals(cube.pivot()))
-                            .findFirst().orElse(null);
-                    if (newBone == null) {
-                        newBone = new Bone(bone.name() + "_generated_" + UUID.randomUUID(), bone.name(),
-                                bone.mirror(), bone.inflate(), cube.pivot(), cube.rotation(), new ArrayList<>());
-                        cubeRotations.add(newBone);
-                    }
-                    newBone.cubes().add(new Cube(cube.origin(), cube.size(), cube.pivot(), new Vector3f(),
-                            cube.mirror(), cube.inflate(), cube.uv()));
-                } else {
-                    if (cube.uv != null)
-                        cubes.texOffs(cube.uv[0], cube.uv[1]);
-                    cubes.mirror(cube.mirror());
-                    cubes.addBox(cube.origin().x() - bone.pivot().x(),
-                            bone.pivot().y() - (cube.origin().y() + cube.size().y()),
-                            cube.origin().z() - bone.pivot().z(),
-                            cube.size().x(), cube.size().y(), cube.size().z(), new CubeDeformation(cube.inflate));
-                }
-            });
-            ModelPartBuilder build = map.compute(bone.name(), (name, old) -> {
-                Vector3f origin = calculateOrigin(bone, boneMap);
-                ModelPartBuilder builder = old == null ? new ModelPartBuilder() : old;
-                return builder.update(cubes.getCubes(), PartPose.offsetAndRotation(origin.x(), origin.y(), origin.z(),
-                        bone.rotation().x() * Mth.DEG_TO_RAD, bone.rotation().y() * Mth.DEG_TO_RAD, bone.rotation().z() * Mth.DEG_TO_RAD));
-            });
-            if (bone.parent().isEmpty())
-                root.addChild(bone.name(), build);
-            else
-                map.computeIfAbsent(bone.parent(), k -> new ModelPartBuilder())
-                        .addChild(bone.name(), build);
-            cubeRotations.forEach(b -> this.bakeBone(b, map, boneMap, root));
+            List<BoneBuilder> rootBones = new ArrayList<>();
+            Map<String, BoneBuilder> boneMap = new HashMap<>();
+            this.unbakedBones().forEach(bone -> bone.collect(rootBones, boneMap));
+            return new ModelPartsContainer(new ModelPartsContainer.ModelPartExtended(rootBones.stream()
+                    .map(b -> b.build(deformation, this.textureWidth, this.textureHeight)).toList()));
         }
     }
 
-    public record Bone(String name, String parent, boolean mirror, float inflate, Vector3f pivot, Vector3f rotation,
-                       List<Cube> cubes) {
+    public record UnbakedBone(String name, String parent, boolean mirror, float inflate,
+                              Vector3f pivot, Vector3f rotation,
+                              List<UnbakedCube> unbakedCubes) {
 
-        private static JsonDeserializer<Bone> deserializer() {
+        private static JsonDeserializer<UnbakedBone> deserializer() {
             return (json, type, ctx) -> {
                 JsonObject obj = json.getAsJsonObject();
-                return new Bone(
+                return new UnbakedBone(
                         GsonHelper.getAsString(obj, "name"),
                         GsonHelper.getAsString(obj, "parent", ""),
                         GsonHelper.getAsBoolean(obj, "mirror", false),
                         GsonHelper.getAsFloat(obj, "inflate", 0),
-                        parseVec(obj.get("pivot")),
-                        parseVec(obj.get("rotation")),
-                        Arrays.stream(ctx.<Cube[]>deserialize(GsonHelper.getAsJsonArray(obj, "cubes", new JsonArray()), Cube[].class)).toList()
+                        parseVec(obj.get("pivot"), true),
+                        processRotation(parseVec(obj.get("rotation"))),
+                        Arrays.stream(ctx.<UnbakedCube[]>deserialize(GsonHelper.getAsJsonArray(obj, "cubes", new JsonArray()), UnbakedCube[].class)).toList()
                 );
             };
         }
+
+        void collect(List<BoneBuilder> rootBones, Map<String, BoneBuilder> lookup) {
+            BoneBuilder builder = lookup.compute(this.name(), (k, o) -> o == null ? new BoneBuilder(this) : new BoneBuilder(this, o));
+            if (this.parent() == null || this.parent().isEmpty()) {
+                rootBones.add(builder);
+            } else {
+                BoneBuilder parent = lookup.computeIfAbsent(this.parent(), k -> new BoneBuilder(null));
+                parent.addChild(this.name(), builder);
+            }
+        }
     }
 
-    public record Cube(Vector3f origin, Vector3f size, Vector3f pivot, Vector3f rotation, boolean mirror, float inflate,
-                       int[] uv) {
+    public record UnbakedCube(Vector3f origin, Vector3f size, Vector3f pivot, Vector3f rotation, boolean mirror,
+                              float inflate,
+                              Either<BoxUv, Map<Direction, FaceUv>> uv) {
 
-        private static JsonDeserializer<Cube> deserializer() {
+        private static JsonDeserializer<UnbakedCube> deserializer() {
             return (json, type, ctx) -> {
                 JsonObject obj = json.getAsJsonObject();
-                return new Cube(
+                return new UnbakedCube(
                         parseVec(obj.get("origin")),
                         parseVec(obj.get("size")),
-                        parseVec(obj.get("pivot")),
-                        parseVec(obj.get("rotation")),
+                        parseVec(obj.get("pivot"), true),
+                        processRotation(parseVec(obj.get("rotation"))),
                         GsonHelper.getAsBoolean(obj, "mirror", false),
                         GsonHelper.getAsFloat(obj, "inflate", 0),
                         parseUV(obj.get("uv"))
@@ -157,48 +139,196 @@ public class BedrockGeometryParser {
             };
         }
 
-        private static int[] parseUV(JsonElement element) {
+        public Mesh bake(DeformationChange deformation, float textureX, float textureY, boolean boneMirror) {
+            // Exports have the x axis flipped
+            float x2 = (this.origin().x() - this.inflate() - deformation.growX());
+            float x = (this.origin().x() + this.size().x() + this.inflate() + deformation.growX());
+            float y = flipY(this.origin().y() - this.inflate() - deformation.growY());
+            float y2 = flipY(this.origin().y() + this.size().y() + this.inflate() + deformation.growY());
+            float z = this.origin().z() - this.inflate() - deformation.growZ();
+            float z2 = this.origin().z() + this.size().z() + this.inflate() + deformation.growZ();
+            if (this.mirror()) {
+                float x2o = x2;
+                x2 = x;
+                x = x2o;
+            }
+            if (boneMirror) {
+                x *= -1;
+                x2 *= -1;
+            }
+
+            Quad[] quads = new Quad[Direction.values().length];
+            Vertex xyz = new Vertex(x, y, z);
+            Vertex Xyz = new Vertex(x2, y, z);
+            Vertex XYz = new Vertex(x2, y2, z);
+            Vertex xYz = new Vertex(x, y2, z);
+            Vertex xyZ = new Vertex(x, y, z2);
+            Vertex XyZ = new Vertex(x2, y, z2);
+            Vertex XYZ = new Vertex(x2, y2, z2);
+            Vertex xYZ = new Vertex(x, y2, z2);
+
+            for (Direction direction : Direction.values()) {
+                float[] uvs = this.uv().map(box -> box.getUV(direction, this.size(), textureX, textureY),
+                        face -> face.get(direction).getUV(textureX, textureY));
+                Vertex[] vertices = switch (direction) {
+                    case UP -> new Vertex[]{
+                            XYZ.withUv(uvs[0], uvs[1]),
+                            xYZ.withUv(uvs[2], uvs[3]),
+                            xYz.withUv(uvs[4], uvs[5]),
+                            XYz.withUv(uvs[6], uvs[7]),
+                    };
+                    case DOWN -> new Vertex[]{
+                            XyZ.withUv(uvs[0], uvs[1]),
+                            xyZ.withUv(uvs[2], uvs[3]),
+                            xyz.withUv(uvs[4], uvs[5]),
+                            Xyz.withUv(uvs[6], uvs[7]),
+                    };
+                    case EAST -> new Vertex[]{
+                            XYZ.withUv(uvs[0], uvs[1]),
+                            XYz.withUv(uvs[2], uvs[3]),
+                            Xyz.withUv(uvs[4], uvs[5]),
+                            XyZ.withUv(uvs[6], uvs[7]),
+                    };
+                    case NORTH -> new Vertex[]{
+                            XYz.withUv(uvs[0], uvs[1]),
+                            xYz.withUv(uvs[2], uvs[3]),
+                            xyz.withUv(uvs[4], uvs[5]),
+                            Xyz.withUv(uvs[6], uvs[7]),
+                    };
+                    case WEST -> new Vertex[]{
+                            xYz.withUv(uvs[0], uvs[1]),
+                            xYZ.withUv(uvs[2], uvs[3]),
+                            xyZ.withUv(uvs[4], uvs[5]),
+                            xyz.withUv(uvs[6], uvs[7]),
+                    };
+                    case SOUTH -> new Vertex[]{
+                            xYZ.withUv(uvs[0], uvs[1]),
+                            XYZ.withUv(uvs[2], uvs[3]),
+                            XyZ.withUv(uvs[4], uvs[5]),
+                            xyZ.withUv(uvs[6], uvs[7]),
+                    };
+                };
+                Vec3i normal = direction.getNormal();
+                if (normal.getX() != 0 && this.mirror() != boneMirror)
+                    normal = new Vec3i(-normal.getX(), normal.getY(), normal.getZ());
+                quads[direction.ordinal()] = new Quad(
+                        vertices, normal
+                );
+            }
+            return new Mesh(quads, this.pivot(), this.rotation());
+        }
+
+        private static Either<BoxUv, Map<Direction, FaceUv>> parseUV(JsonElement element) {
             if (element == null || element.isJsonNull())
                 return null;
             if (element instanceof JsonArray arr) {
-                return new int[]{arr.get(0).getAsInt(), arr.get(1).getAsInt()};
+                return Either.left(new BoxUv(arr.get(0).getAsInt(), arr.get(1).getAsInt()));
             }
-            throw new JsonParseException("Only box uv's are currently supported!");
+            try {
+                if (element instanceof JsonObject obj) {
+                    Map<Direction, FaceUv> uvs = new HashMap<>();
+                    for (Map.Entry<String, JsonElement> entry : obj.entrySet()) {
+                        Direction direction = Direction.byName(entry.getKey());
+                        if (direction == null)
+                            throw new JsonParseException("Unkown direction value: " + entry.getKey());
+                        JsonObject faceObj = entry.getValue().getAsJsonObject();
+                        JsonArray uvArr = faceObj.get("uv").getAsJsonArray();
+                        JsonArray uvSizeArr = faceObj.get("uv_size").getAsJsonArray();
+                        int rotation = GsonHelper.getAsInt(faceObj, "uv_rotation", 0);
+                        int u = uvArr.get(0).getAsInt();
+                        int uSize = uvSizeArr.get(0).getAsInt();
+                        int v = uvArr.get(1).getAsInt();
+                        int vSize = uvSizeArr.get(1).getAsInt();
+                        if (uSize < 0) {
+                            u += uSize;
+                            uSize *= -1;
+                        }
+                        if (vSize < 0) {
+                            v += vSize;
+                            vSize *= -1;
+                        }
+                        uvs.put(direction, new FaceUv(
+                                new int[]{u, v},
+                                new int[]{uSize, vSize},
+                                rotation
+                        ));
+                    }
+                    return Either.right(uvs);
+                }
+                throw new JsonParseException("Unable to parse uv data");
+            } catch (Exception e) {
+                throw new JsonParseException("Error parsing uv data", e);
+            }
         }
     }
 
-    private static class ModelPartBuilder {
+    public record BoxUv(int u, int v) {
 
-        private List<CubeDefinition> cubes = List.of();
-        private PartPose partPose = PartPose.ZERO;
-        private final Map<String, ModelPartBuilder> children = Maps.newHashMap();
+        public float[] getUV(Direction direction, Vector3f boxSize, float textureX, float textureY) {
+            int x = Mth.floor(boxSize.x());
+            int y = Mth.floor(boxSize.y());
+            int z = Mth.floor(boxSize.z());
+            int[] uvRaw = switch (direction) {
+                case UP -> new int[]{this.u + z, this.v, this.u + z + x, this.v + z};
+                case DOWN -> new int[]{this.u + z + x, this.v, this.u + z + x + x, this.v + z};
+                case EAST -> new int[]{this.u, this.v + z, this.u + z, this.v + z + y};
+                case NORTH -> new int[]{this.u + z, this.v + z, this.u + z + x, this.v + z + y};
+                case WEST -> new int[]{this.u + z + x, this.v + z, this.u + z + x + z, this.v + z + y};
+                case SOUTH -> new int[]{this.u + z + x + z, this.v + z, this.u + z + x + z + x, this.v + z + y};
+            };
+            float[] uv = new float[]{
+                    uvRaw[0] / textureX, uvRaw[1] / textureY, uvRaw[2] / textureX, uvRaw[3] / textureY
+            };
+            return new float[]{uv[0], uv[1], uv[2], uv[1], uv[2], uv[3], uv[0], uv[3]};
+        }
+    }
 
-        public ModelPartBuilder() {
+    public record FaceUv(int[] uv, int[] uvSize, int rotation) {
+
+        public float[] getUV(float textureX, float textureY) {
+            float u = this.uv[0] / textureX;
+            float v = this.uv[1] / textureY;
+            float u2 = (this.uv[0] + this.uvSize[0]) / textureX;
+            float v2 = (this.uv[1] + this.uvSize[1]) / textureY;
+            return switch (this.rotation()) {
+                case 90 -> new float[]{u, v2, u, v, u2, v, u2, v2};
+                case 180 -> new float[]{u2, v2, u, v2, u, v, u2, v};
+                case 270 -> new float[]{u2, v, u2, v2, u, v2, u, v};
+                default -> new float[]{u, v, u2, v, u2, v2, u, v2};
+            };
+        }
+    }
+
+    private static class BoneBuilder {
+
+        private final UnbakedBone bone;
+        private final Map<String, BoneBuilder> children = Maps.newHashMap();
+
+        private BoneBuilder(UnbakedBone bone) {
+            this.bone = bone;
         }
 
-        public ModelPartBuilder update(List<CubeDefinition> cubes, PartPose partPose) {
-            this.cubes = cubes;
-            this.partPose = partPose;
-            return this;
+        private BoneBuilder(UnbakedBone bone, BoneBuilder other) {
+            this.bone = bone;
+            this.children.putAll(other.children);
         }
 
-        public void addChild(String name, ModelPartBuilder child) {
+        public void addChild(String name, BoneBuilder child) {
             this.children.put(name, child);
         }
 
-        public ModelPart bake(DeformationChange deformation, int texWidth, int texHeight) {
-            Object2ObjectArrayMap<String, ModelPart> map = this.children.entrySet().stream()
-                    .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().bake(deformation, texWidth, texHeight),
-                            (modelPart, modelPart2) -> modelPart, Object2ObjectArrayMap::new));
-            List<ModelPart.Cube> cubes = this.cubes.stream().map(cubeDefinition -> {
-                if (deformation.equals(DeformationChange.NONE))
-                    return cubeDefinition.bake(texWidth, texHeight);
-                return ((CubeDefinitionExtension) (Object) cubeDefinition).tenshilib$bakeWith(deformation, texWidth, texHeight);
-            }).collect(ImmutableList.toImmutableList());
-            ModelPart modelPart3 = new ModelPart(cubes, map);
-            modelPart3.setInitialPose(this.partPose);
-            modelPart3.loadPose(this.partPose);
-            return modelPart3;
+        public Bone build(DeformationChange deformation, int textureX, int textureY) {
+            return this.build(deformation, null, textureX, textureY);
+        }
+
+        private Bone build(DeformationChange deformation, Bone parent, int textureX, int textureY) {
+            List<Bone> children = new ArrayList<>();
+            Bone bone = new Bone(this.bone.name(), parent,
+                    this.bone.pivot(), this.bone.rotation(),
+                    children,
+                    this.bone.unbakedCubes.stream().map(c -> c.bake(deformation, textureX, textureY, this.bone.mirror())).collect(Collectors.toList()));
+            this.children.forEach((name, builder) -> children.add(builder.build(deformation, bone, textureX, textureY)));
+            return bone;
         }
     }
 }

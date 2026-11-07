@@ -5,6 +5,7 @@ import net.minecraft.client.model.geom.PartPose;
 public class PoseExtended {
 
     public static final PoseExtended ZERO = new PoseExtended(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    public static final PoseExtended DEFAULT = new PoseExtended(0, 0, 0, 0, 0, 0, 1, 1, 1);
 
     public final float x;
     public final float y;
