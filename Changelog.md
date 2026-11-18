@@ -1,3 +1,8 @@
+TenshiLib 2.4.0
+================
+- Rewrite model system to not use vanillas internally anymore
+  - Now allows per face uv for geo models
+
 TenshiLib 2.3.1
 ================
 - Add tick event on fabric
