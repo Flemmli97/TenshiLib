@@ -1,3 +1,7 @@
+TenshiLib 2.4.1
+================
+- Missing model/animation print stacktrace now
+
 TenshiLib 2.4.0
 ================
 - Rewrite model system to not use vanillas internally anymore

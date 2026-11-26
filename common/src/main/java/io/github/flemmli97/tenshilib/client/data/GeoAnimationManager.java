@@ -9,6 +9,7 @@ import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
 import net.minecraft.util.profiling.ProfilerFiller;
 import org.jetbrains.annotations.Nullable;
 
+import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -92,12 +93,17 @@ public class GeoAnimationManager extends SimpleJsonResourceReloadListener {
             }
             if (this.reloaded) {
                 if (cache.get() == null) {
-                    throw new IllegalStateException("Animation is not present! " + r);
+                    TenshiLib.LOGGER.error("Animation {} is not present!", r);
+                    throw new IllegalStateException(formatId(r));
                 } else {
-                    TenshiLib.LOGGER.error("Animation {} is not present! Returned result will be empty!", r);
+                    TenshiLib.LOGGER.error("Animation {} is not present! Returned result will be empty!", r, new FileNotFoundException(formatId(r)));
                 }
             }
             return cache;
         });
+    }
+
+    private static String formatId(ResourceLocation id) {
+        return String.format("%s:%s/%s.json", id.getNamespace(), DIRECTORY, id.getPath());
     }
 }

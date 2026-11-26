@@ -10,6 +10,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.server.packs.resources.SimpleJsonResourceReloadListener;
 import net.minecraft.util.profiling.ProfilerFiller;
 
+import java.io.FileNotFoundException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -71,7 +72,7 @@ public class GeoModelManager extends SimpleJsonResourceReloadListener {
     private ModelCache getUnbaked(ResourceLocation id) {
         return this.models.computeIfAbsent(id, r -> {
             if (this.reloaded)
-                TenshiLib.LOGGER.error("Model {} is not present! Returned result will be empty!", r);
+                TenshiLib.LOGGER.error("Model {} is not present! Returned result will be empty!", r, new FileNotFoundException(formatId(r)));
             return new ModelCache();
         });
     }
@@ -86,5 +87,9 @@ public class GeoModelManager extends SimpleJsonResourceReloadListener {
 
     public ReloadableCache<ModelPartsContainer> getModel(ResourceLocation id, DeformationChange deformation, Consumer<ModelPartsContainer> onChange) {
         return this.getUnbaked(id).bake(deformation, onChange);
+    }
+
+    private static String formatId(ResourceLocation id) {
+        return String.format("%s:%s/%s.geo.json", id.getNamespace(), DIRECTORY, id.getPath());
     }
 }
