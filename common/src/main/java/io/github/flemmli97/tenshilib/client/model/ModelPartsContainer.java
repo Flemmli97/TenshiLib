@@ -274,6 +274,21 @@ public class ModelPartsContainer {
             }
         }
 
+        public void setupPoseStackParents(PoseStack poseStack) {
+            ModelPartExtended part = this.parent;
+            if (part == null)
+                return;
+            List<ModelPartExtended> parts = new ArrayList<>();
+            parts.add(part);
+            while (part.parent != null) {
+                part = part.parent;
+                parts.add(part);
+            }
+            for (int i = parts.size() - 1; i >= 0; i--) {
+                parts.get(i).setupPoseStack(poseStack);
+            }
+        }
+
         /**
          * Translates to this bones location
          */
