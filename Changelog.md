@@ -1,6 +1,7 @@
 TenshiLib 2.4.1
 ================
 - Missing model/animation print stacktrace now
+- Add some more helper for model and animation utils
 
 TenshiLib 2.4.0
 ================
