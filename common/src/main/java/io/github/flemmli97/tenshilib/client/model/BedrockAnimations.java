@@ -90,6 +90,14 @@ public class BedrockAnimations {
     }
 
     /**
+     * Run the given animation with partial ticks already applied to the tick.
+     * Different name to avoid accidental collision with {@link #doAnimation(ExtendedModel, String, int, float)}
+     */
+    public void doAnimationWith(ExtendedModel model, String name, float tick, float interpolation) {
+        this.doAnimation(model, name, tick, interpolation, false, false);
+    }
+
+    /**
      * Run the given animation
      *
      * @param model         The model to run the animation on
